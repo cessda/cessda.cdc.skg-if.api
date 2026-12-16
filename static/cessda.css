@@ -354,14 +354,42 @@ pre {
 }
 
 #footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 32px;
     padding: 38px max(24px, calc((100% - var(--page-width)) / 2));
     background: var(--cessda-blue-deep);
     color: #ffffff;
 }
 
+#footer .footer-main {
+    flex-shrink: 0;
+}
+
 #footer p {
     margin: 0 0 14px;
     line-height: 1.5;
+}
+
+.funding-notice {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 20px;
+    max-width: 640px;
+}
+
+.funding-notice p {
+    margin: 0;
+    font-size: 0.9rem;
+}
+
+.funding-notice img {
+    display: block;
+    width: 112px;
+    height: auto;
+    flex: 0 0 auto;
 }
 
 .footer-links {
@@ -389,6 +417,15 @@ pre {
 
     #menu {
         gap: 9px 20px;
+    }
+
+    #footer {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .funding-notice {
+        justify-content: flex-start;
     }
 
     #content {

@@ -418,7 +418,10 @@ async def build_product_index(collection) -> ProductIndex:
     refs: list[ProductRef] = []
     ref_by_id: dict[str, ProductRef] = {}
 
+    # Keyed by public product id: different identity keys (e.g. DOI vs URI-only)
+    # can resolve to the same local_identifier and must stay one product.
     publication_refs: dict[str, ProductRef] = {}
+    publication_keys_by_id: dict[str, set[str]] = {}
 
     projection = {
         "_aggregator_identifier": 1,
@@ -439,11 +442,20 @@ async def build_product_index(collection) -> ProductIndex:
 
         for group in group_related_publications(doc.get("related_publications", [])):
             publication_key = generate_related_publication_unique_key(group)
+            product_id = generate_related_publication_local_identifier(group)
 
-            if publication_key not in publication_refs:
-                publication_refs[publication_key] = build_related_publication_ref(group)
+            existing_ref = publication_refs.get(product_id)
 
-            publication_ref = publication_refs[publication_key]
+            if existing_ref is None:
+                publication_refs[product_id] = build_related_publication_ref(group)
+                publication_keys_by_id[product_id] = {publication_key}
+            elif publication_key not in publication_keys_by_id[product_id]:
+                merged_ref = build_related_publication_ref([*(existing_ref.relpub_group or []), *group])
+                merged_ref.cited_studies = existing_ref.cited_studies
+                publication_refs[product_id] = merged_ref
+                publication_keys_by_id[product_id].add(publication_key)
+
+            publication_ref = publication_refs[product_id]
 
             publication_ref.cited_studies.append(doc["_aggregator_identifier"])
             study_ref.cited_by.append(publication_ref.product_id)
@@ -801,6 +813,9 @@ def _exact_product_identifier_match(values: list[str], expected: str) -> bool:
 def _contains_name_match(values: list[str], expected: str) -> bool:
 
     expected_parts = split_search_name(expected)
+
+    if not expected_parts:
+        return False
 
     return any(expected_parts.issubset(split_search_name(value)) for value in values)
 

@@ -12,15 +12,15 @@
       "identifiers": [
         {
           "value": "FSD3400",
-          "scheme": "FSD"
+          "scheme": "fsd"
         },
         {
           "value": "urn:nbn:fi:fsd:T-FSD3400",
-          "scheme": "URN"
+          "scheme": "urn"
         },
         {
           "value": "10.60686/t-fsd3400",
-          "scheme": "DOI"
+          "scheme": "doi"
         }
       ],
       "entity_type": "product",
@@ -47,7 +47,7 @@
             "local_identifier": "otf___1749735604451___topic-2",
             "identifiers": [
               {
-                "scheme": "CESSDA_Topic_Classification",
+                "scheme": "cessda_topic_classification",
                 "value": "https://vocabularies.cessda.eu/urn/urn:ddi:int.cessda.cv:TopicClassification:4.2"
               }
             ],
@@ -63,7 +63,7 @@
             "local_identifier": "otf___1749735604451___topic-7",
             "identifiers": [
               {
-                "scheme": "OKM",
+                "scheme": "okm",
                 "value": "http://www.yso.fi/onto/okm-tieteenala/conceptscheme"
               }
             ],
@@ -78,7 +78,7 @@
             "local_identifier": "otf___1749735604451___topic-1",
             "identifiers": [
               {
-                "scheme": "OKM",
+                "scheme": "okm",
                 "value": "http://www.yso.fi/onto/okm-tieteenala/conceptscheme"
               }
             ],

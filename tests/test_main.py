@@ -113,6 +113,15 @@ class TestScheduling(unittest.TestCase):
 
         self.assertEqual(seconds, 23 * 60 * 60)
 
+    @patch("cessda_skgif_api.main.datetime")
+    def test_seconds_until_target_time_across_dst_change(self, mock_datetime):
+        # Clocks go forward at 03:00 on 29 March 2026 in Europe/Oslo
+        mock_datetime.now.return_value = datetime(2026, 3, 29, 1, 0, tzinfo=ZoneInfo("Europe/Oslo"))
+
+        seconds = main.seconds_until_target_time("05:00", "Europe/Oslo")
+
+        self.assertEqual(seconds, 3 * 60 * 60)
+
 
 class TestLifespan(unittest.IsolatedAsyncioTestCase):
     async def test_lifespan_initialises_and_closes_resources(self):
@@ -137,6 +146,7 @@ class TestLifespan(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("cessda_skgif_api.main.preload_vocabs", new=AsyncMock()) as mock_preload,
+            patch("cessda_skgif_api.main.load_data_access_mappings") as mock_load_mappings,
             patch(
                 "cessda_skgif_api.main.create_client",
                 return_value=mongo_client,
@@ -171,6 +181,7 @@ class TestLifespan(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(fake_app.state.index_rebuild_task.done())
 
         mock_preload.assert_awaited_once_with(["en", "de", "fr", "fi", "sl"])
+        mock_load_mappings.assert_called_once_with()
 
         mock_create_client.assert_called_once_with()
         mock_get_collection.assert_called_once_with(fake_app)

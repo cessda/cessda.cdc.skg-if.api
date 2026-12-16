@@ -14,7 +14,10 @@
 """Transforms metadata of studies stored in MongoDB into SKG-IF Products."""
 
 import json
+import logging
 import os
+import time
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -36,6 +39,7 @@ from cessda_skgif_api.models.skgif import (
     TopicLite,
     Venue,
 )
+from cessda_skgif_api.utils.atomic_file import write_json_atomic
 from cessda_skgif_api.utils.constants import (
     ALLOWED_IDENTIFIER_TYPES,
     PRODUCT_TYPE_RESEARCH_DATA,
@@ -62,9 +66,14 @@ cessda_topic_vocab_api_version = config.cessda_topic_vocab_api_version
 data_access_mapping_dir = os.path.dirname(os.path.abspath(__file__))
 data_access_mapping_file_path = os.path.join(data_access_mapping_dir, "data_access_mappings.json")
 data_access_mapping_file_url = config.data_access_mapping_file_url
+DATA_ACCESS_MAPPING_RETRY_SECONDS = 300
+
+_logger = logging.getLogger(__name__)
 
 # Caching dictionaries
 cessda_topic_vocab_cache: dict[str, dict[int, dict[str, Any]]] = {}
+_data_access_mappings: dict[str, Any] | None = None
+_data_access_mapping_retry_at = 0.0
 
 
 def select_preferred_language_entries(
@@ -86,8 +95,8 @@ def select_preferred_language_entries(
     return grouped_by_lang[first_lang]
 
 
-def normalize_scheme(scheme: str) -> str | None:
-    """Normalize a scheme by replacing spaces with underscores."""
+def normalize_classification_scheme(scheme: str | None) -> str | None:
+    """Normalize a classification scheme by replacing spaces with underscores."""
     if scheme:
         if scheme.strip().lower() == "cessda topic classification":
             return "CESSDA_Topic_Classification"
@@ -145,7 +154,7 @@ def transform_classifications_to_topics(classifications: list[dict[str, Any]]) -
     topic_groups: dict[tuple[str, ...], dict[str, Any]] = {}
 
     for classification in classifications:
-        scheme = normalize_scheme(classification.get("system_name"))
+        scheme = normalize_classification_scheme(classification.get("system_name"))
         uri = classification.get("uri", "")
         language = classification.get("language", "en")
         label = classification.get("description", "")
@@ -170,14 +179,14 @@ def transform_classifications_to_topics(classifications: list[dict[str, Any]]) -
         topic_groups[key]["labels"][language] = label
 
     topics = []
-    for idx, key in enumerate(sorted(topic_groups), 1):
+    for key in sorted(topic_groups):
         group = topic_groups[key]
         identifiers = None
 
         if group.get("scheme") and group.get("uri"):
             identifiers = [Identifier(value=group["uri"], scheme=group["scheme"])]
 
-        local_id = group["uri_from_api"] or generate_otf_local_identifier("topic", idx)
+        local_id = group["uri_from_api"] or generate_otf_local_identifier("topic", *key)
         term = Term(
             local_identifier=local_id,
             identifiers=identifiers,
@@ -199,7 +208,7 @@ def extract_identifiers(doc: dict[str, Any]) -> list[Identifier] | None:
 
     for identifier_list in [english_ids, fallback_ids]:
         for item in identifier_list:
-            agency = item.get("agency")
+            agency = (item.get("agency") or "").strip().lower()
             identifier = item.get("identifier")
 
             if not agency or not identifier:
@@ -351,7 +360,7 @@ def _build_organisation_contribution(
     return Contribution(role="author", by=organisation)
 
 
-def _build_contribution(pi: dict[str, Any], idx: int) -> Contribution | None:
+def _build_contribution(pi: dict[str, Any]) -> Contribution | None:
     """Build a contribution from one principal-investigator entry."""
     title = (pi.get("external_link_title") or "").lower()
     organisation_name = pi.get("organization")
@@ -396,7 +405,7 @@ def _build_contribution(pi: dict[str, Any], idx: int) -> Contribution | None:
     return Contribution(
         role="author",
         by=Agent(
-            local_identifier=generate_otf_local_identifier("agent", idx),
+            local_identifier=generate_otf_local_identifier("agent", name),
             name=name,
             identifiers=person_identifiers,
         ),
@@ -406,11 +415,7 @@ def _build_contribution(pi: dict[str, Any], idx: int) -> Contribution | None:
 def build_contributions(doc: dict[str, Any]) -> list[Contribution] | None:
     """Build contributions from principal investigators with stable local IDs."""
     selected_pis = select_preferred_language_entries(doc.get("principal_investigators", []))
-    contributions = [
-        contribution
-        for idx, pi in enumerate(selected_pis, 1)
-        if (contribution := _build_contribution(pi, idx)) is not None
-    ]
+    contributions = [contribution for pi in selected_pis if (contribution := _build_contribution(pi)) is not None]
     return contributions or None
 
 
@@ -526,7 +531,7 @@ def aggregate_funding(doc: dict[str, Any]) -> list[GrantLite] | None:
     funding = []
     seen_keys = set()
 
-    for idx, entry in enumerate(selected, 1):
+    for entry in selected:
         agency_name = entry.get("agency")
         grant_number = entry.get("grant_number")
 
@@ -540,7 +545,7 @@ def aggregate_funding(doc: dict[str, Any]) -> list[GrantLite] | None:
         seen_keys.add(dedup_key)
         funding.append(
             GrantLite(
-                local_identifier=generate_otf_local_identifier("grant", idx),
+                local_identifier=generate_otf_local_identifier("grant", agency_name or "", grant_number or ""),
                 grant_number=grant_number,
                 funding_agency=_build_funding_organisation(agency_name),
             )
@@ -618,18 +623,73 @@ def _build_access_rights(
     return {"status": "unavailable"}
 
 
+def _read_data_access_mappings_file() -> dict[str, Any] | None:
+    """Read the locally stored access mappings, ignoring missing or invalid files."""
+    if not os.path.exists(data_access_mapping_file_path):
+        return None
+
+    try:
+        with open(data_access_mapping_file_path, "r", encoding="utf-8") as file:
+            mappings = json.load(file)
+    except (OSError, ValueError):
+        _logger.warning("Ignoring unreadable data access mapping file %s", data_access_mapping_file_path)
+        return None
+
+    return mappings if isinstance(mappings, dict) else None
+
+
+def _download_data_access_mappings() -> dict[str, Any] | None:
+    """Download and validate the access mappings, then store them atomically."""
+    try:
+        response = requests.get(data_access_mapping_file_url, timeout=10)
+        response.raise_for_status()
+        mappings = response.json()
+    except (requests.RequestException, ValueError):
+        _logger.exception("Failed to download data access mappings from %s", data_access_mapping_file_url)
+        return None
+
+    if not isinstance(mappings, dict):
+        _logger.error("Data access mappings from %s are not a JSON object", data_access_mapping_file_url)
+        return None
+
+    try:
+        write_json_atomic(Path(data_access_mapping_file_path), mappings)
+    except OSError:
+        _logger.exception("Failed to store data access mappings to %s", data_access_mapping_file_path)
+
+    return mappings
+
+
+def load_data_access_mappings() -> dict[str, Any]:
+    """
+    Return the access mappings, loading them once per process.
+
+    A failed download is retried after a delay instead of on every product
+    transformation; until then access rights are reported as unavailable.
+    """
+    global _data_access_mappings, _data_access_mapping_retry_at
+
+    if _data_access_mappings is not None:
+        return _data_access_mappings
+
+    mappings = _read_data_access_mappings_file()
+
+    if mappings is None and time.monotonic() >= _data_access_mapping_retry_at:
+        mappings = _download_data_access_mappings()
+
+        if mappings is None:
+            _data_access_mapping_retry_at = time.monotonic() + DATA_ACCESS_MAPPING_RETRY_SECONDS
+
+    if mappings is None:
+        return {}
+
+    _data_access_mappings = mappings
+    return mappings
+
+
 def extract_access_rights(doc: dict[str, Any]) -> dict[str, Any]:
     """Extract access rights and map them to a known category where possible."""
-    if not os.path.exists(data_access_mapping_file_path):
-        response = requests.get(data_access_mapping_file_url, timeout=10)
-        with open(
-            data_access_mapping_file_path,
-            mode="wb",
-        ) as data_access_mapping_file:
-            data_access_mapping_file.write(response.content)
-
-    with open(data_access_mapping_file_path, "r", encoding="utf-8") as file:
-        mappings = json.load(file)
+    mappings = load_data_access_mappings()
 
     provider_name = _find_data_provider_name(doc)
     selected_access_entries = select_preferred_language_entries(doc.get("data_access", []))

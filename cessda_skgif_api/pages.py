@@ -18,10 +18,8 @@ from html import escape
 from cessda_skgif_api.config_loader import load_config
 
 config = load_config()
-if config.api_prefix:
-    API_PREFIX = f"/{config.api_prefix}"
-else:
-    API_PREFIX = ""
+api_prefix = (config.api_prefix or "").strip("/")
+API_PREFIX = f"/{api_prefix}" if api_prefix else ""
 
 
 def _example(path: str, description: str) -> str:
@@ -619,31 +617,38 @@ https://datacatalogue.cessda.eu/detail/d9933f903b3b7d0c04fb5f720bc2fc513a17cf432
 </div>
 
 <footer id="footer">
-    <p>
-        <strong>CESSDA SKG-IF API</strong>
-    </p>
+    <div class="footer-main">
+        <p>
+            <strong>CESSDA SKG-IF API</strong>
+        </p>
 
-    <nav class="footer-links" aria-label="Legal and accessibility information">
-        <a
-            href="https://www.cessda.eu/Privacy-Policy"
-            target="_blank"
-            rel="noopener noreferrer"
-        >
-            Privacy Policy
-        </a>
+        <nav class="footer-links" aria-label="Legal and accessibility information">
+            <a
+                href="https://www.cessda.eu/Privacy-Policy"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                Privacy Policy
+            </a>
 
-        <a
-            href="https://www.cessda.eu/Acceptable-Use-Policy"
-            target="_blank"
-            rel="noopener noreferrer"
-        >
-            Acceptable Use Policy
-        </a>
+            <a
+                href="https://www.cessda.eu/Acceptable-Use-Policy"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                Acceptable Use Policy
+            </a>
 
-        <a href="{API_PREFIX}/accessibility">
-            Accessibility Statement
-        </a>
-    </nav>
+            <a href="{API_PREFIX}/accessibility">
+                Accessibility Statement
+            </a>
+        </nav>
+    </div>
+
+    <div class="funding-notice">
+        <img src="{API_PREFIX}/static/EU-flag-Horizon-Europe.jpg" alt="European Union flag">
+        <p>OSTrails project has received funding from the European Union's Horizon Europe framework programme under grant agreement No. 101130187.</p>
+    </div>
 </footer>
 </body>
 </html>
@@ -771,31 +776,38 @@ def render_accessibility_page() -> str:
 </div>
 
 <footer id="footer">
-    <p>
-        <strong>CESSDA SKG-IF API</strong>
-    </p>
+    <div class="footer-main">
+        <p>
+            <strong>CESSDA SKG-IF API</strong>
+        </p>
 
-    <nav class="footer-links" aria-label="Legal and accessibility information">
-        <a
-            href="https://www.cessda.eu/Privacy-Policy"
-            target="_blank"
-            rel="noopener noreferrer"
-        >
-            Privacy Policy
-        </a>
+        <nav class="footer-links" aria-label="Legal and accessibility information">
+            <a
+                href="https://www.cessda.eu/Privacy-Policy"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                Privacy Policy
+            </a>
 
-        <a
-            href="https://www.cessda.eu/Acceptable-Use-Policy"
-            target="_blank"
-            rel="noopener noreferrer"
-        >
-            Acceptable Use Policy
-        </a>
+            <a
+                href="https://www.cessda.eu/Acceptable-Use-Policy"
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                Acceptable Use Policy
+            </a>
 
-        <a href="{API_PREFIX}/accessibility">
-            Accessibility Statement
-        </a>
-    </nav>
+            <a href="{API_PREFIX}/accessibility">
+                Accessibility Statement
+            </a>
+        </nav>
+    </div>
+
+    <div class="funding-notice">
+        <img src="{API_PREFIX}/static/EU-flag-Horizon-Europe.jpg" alt="European Union flag">
+        <p>OSTrails project has received funding from the European Union's Horizon Europe framework programme under grant agreement No. 101130187.</p>
+    </div>
 </footer>
 </body>
 </html>"""

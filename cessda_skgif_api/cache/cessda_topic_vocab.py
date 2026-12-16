@@ -11,14 +11,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
+import logging
 import os
 from pathlib import Path
 from typing import TypedDict
 
 import httpx
 
-from cessda_skgif_api.cache.cache import AsyncTTLCache
+from cessda_skgif_api.cache.cache import AsyncTTLCache, CacheFetchError
 from cessda_skgif_api.config_loader import load_config
+
+_logger = logging.getLogger(__name__)
 
 
 class TopicVocabEntry(TypedDict):
@@ -41,6 +45,8 @@ cessda_topic_vocab_CACHE_FILE_PATH = Path(
     cessda_topic_vocab_cache_filename,
 )
 cessda_topic_vocab_TTL_SECONDS = 604800  # 1 week
+CESSDA_TOPIC_VOCAB_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+VOCAB_FETCH_TIMEOUT_SECONDS = 10
 
 # One cache instance for all languages. The generic type keeps the vocabulary
 # shape intact through async fetches and synchronous in-memory reads.
@@ -55,7 +61,7 @@ async def _fetch_cessda_topic_vocab(language: str) -> TopicVocab:
     """Fetch and normalize one language of the CESSDA Topic Classification."""
     url = f"{cessda_topic_vocab_api_url}/{cessda_topic_vocab_api_version}/{language}"
 
-    async with httpx.AsyncClient(timeout=None) as client:
+    async with httpx.AsyncClient(timeout=CESSDA_TOPIC_VOCAB_TIMEOUT) as client:
         response = await client.get(url)
         response.raise_for_status()
         data = response.json()
@@ -78,16 +84,34 @@ async def _fetch_cessda_topic_vocab(language: str) -> TopicVocab:
     return vocab
 
 
+async def _fetch_with_timeout(language: str) -> TopicVocab:
+    """Fetch one vocabulary language within an overall deadline."""
+    try:
+        async with asyncio.timeout(VOCAB_FETCH_TIMEOUT_SECONDS):
+            return await _fetch_cessda_topic_vocab(language)
+    except httpx.TimeoutException as exc:
+        raise TimeoutError(f"Vocabulary fetch timed out for '{language}'") from exc
+
+
 # Async load/ensure
 async def load_cessda_topic_vocab(language: str) -> TopicVocab:
-    """Return one vocabulary language, fetching it when not cached or expired."""
-    return await cessda_topic_vocab_cache.get(language, _fetch_cessda_topic_vocab)
+    """
+    Return one vocabulary language, fetching it when not cached or expired.
+
+    Returns an empty vocabulary when it is unavailable, so topics are still
+    returned (without resolved CESSDA URIs) instead of failing the request.
+    """
+    try:
+        return await cessda_topic_vocab_cache.get(language, _fetch_with_timeout)
+    except CacheFetchError:
+        _logger.warning("CESSDA Topic Classification vocabulary for '%s' is unavailable", language, exc_info=True)
+        return {}
 
 
 # Startup preload
 async def preload_vocabs(languages: list[str]) -> None:
     """Ensure the configured vocabulary languages are available in the cache."""
-    await cessda_topic_vocab_cache.preload(languages, _fetch_cessda_topic_vocab)
+    await cessda_topic_vocab_cache.preload(languages, _fetch_with_timeout)
 
 
 # Sync accessor for transformer

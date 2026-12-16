@@ -14,16 +14,25 @@
 import asyncio
 import difflib
 import json
+import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
+import httpx
+import requests
+
+from cessda_skgif_api.cache.cache import AsyncTTLCache, CacheFetchError
 from cessda_skgif_api.cache.cessda_topic_vocab import (
     cessda_topic_vocab_cache,
     load_cessda_topic_vocab,
 )
+from cessda_skgif_api.models.skgif import Identifier
 from cessda_skgif_api.transformers.study_transformer import (
+    _download_data_access_mappings,
     aggregate_funding,
     build_biblio,
     build_contributions,
@@ -31,7 +40,7 @@ from cessda_skgif_api.transformers.study_transformer import (
     extract_dates,
     extract_identifiers,
     extract_titles_and_abstracts,
-    normalize_scheme,
+    normalize_classification_scheme,
     select_preferred_language_entries,
     transform_classifications_to_topics,
     transform_study_to_skgif_product,
@@ -111,15 +120,27 @@ class TestHelperFunctions(unittest.TestCase):
     def test_extract_identifiers(self):
         doc = {
             "identifiers": [
-                {"agency": "doi", "identifier": "10.1234", "language": "en"},
-                {"agency": "doi", "identifier": "10.1234", "language": "fi"},
-                {"agency": "fsd", "identifier": "FSD1000", "language": "fi"},
+                {"agency": " DOI ", "identifier": "10.1234/Example", "language": "en"},
+                {"agency": "doi", "identifier": "10.1234/Example", "language": "fi"},
+                {"agency": "URN", "identifier": "URN:NBN:Example", "language": "fi"},
+                {"agency": "FSD", "identifier": "FSD1000", "language": "fi"},
             ]
         }
         ids = extract_identifiers(doc)
-        self.assertEqual(len(ids), 2)
-        self.assertEqual(ids[0].scheme, "doi")
-        self.assertEqual(ids[1].scheme, "fsd")
+        self.assertEqual(
+            [identifier.model_dump() for identifier in ids],
+            [
+                {"scheme": "doi", "value": "10.1234/Example"},
+                {"scheme": "urn", "value": "URN:NBN:Example"},
+                {"scheme": "fsd", "value": "FSD1000"},
+            ],
+        )
+
+    def test_identifier_schemes_are_normalized(self):
+        for scheme in ("DOI", "ORCID", " RoR ", "HANDLE", "URN", "CESSDA_Topic_Classification"):
+            with self.subTest(scheme=scheme):
+                identifier = Identifier(scheme=scheme, value="Value/Case")
+                self.assertEqual(identifier.model_dump(), {"scheme": scheme.strip().lower(), "value": "Value/Case"})
 
     def test_extract_titles_and_abstracts(self):
         doc = {
@@ -173,13 +194,13 @@ class TestHelperFunctions(unittest.TestCase):
         result = select_preferred_language_entries(entries)
         self.assertEqual(result[0]["language"], "fi")
 
-    def test_normalize_scheme_variations(self):
+    def test_normalize_classification_scheme_variations(self):
         self.assertEqual(
-            normalize_scheme("CESSDA Topic Classification"),
+            normalize_classification_scheme("CESSDA Topic Classification"),
             "CESSDA_Topic_Classification",
         )
-        self.assertEqual(normalize_scheme("Some Scheme"), "Some_Scheme")
-        self.assertIsNone(normalize_scheme(None))
+        self.assertEqual(normalize_classification_scheme("Some Scheme"), "Some_Scheme")
+        self.assertIsNone(normalize_classification_scheme(None))
 
     @patch("cessda_skgif_api.cache.cessda_topic_vocab.httpx.AsyncClient.get")
     def test_load_cessda_topic_vocab_mocked(self, mock_get):
@@ -205,6 +226,47 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertIn("T1", vocab)
         self.assertEqual(vocab["T1"]["title"], "Topic")
         self.assertTrue(vocab["T1"]["uri"].endswith("/123"))
+
+    @patch("cessda_skgif_api.cache.cessda_topic_vocab.httpx.AsyncClient.get")
+    def test_load_cessda_topic_vocab_unavailable_returns_empty_and_backs_off(self, mock_get):
+        mock_get.side_effect = httpx.ConnectTimeout("timed out")
+
+        with self.assertLogs("cessda_skgif_api.cache.cessda_topic_vocab", level="WARNING") as logs:
+            vocab = asyncio.run(load_cessda_topic_vocab("xx"))
+            vocab_again = asyncio.run(load_cessda_topic_vocab("xx"))
+
+        self.assertEqual(vocab, {})
+        self.assertEqual(vocab_again, {})
+        mock_get.assert_called_once()
+        self.assertIn("vocabulary for 'xx' is unavailable", logs.output[0])
+
+    def test_async_ttl_cache_returns_stale_value_when_refresh_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = AsyncTTLCache(cache_file=Path(tmp) / "cache.json", ttl_seconds=0)
+
+            async def ok(_key):
+                return {"value": 1}
+
+            async def failing(_key):
+                raise httpx.HTTPStatusError("502", request=MagicMock(), response=MagicMock())
+
+            async def run():
+                await cache.get("en", ok)
+                return await cache.get("en", failing)
+
+            with self.assertLogs("cessda_skgif_api.cache.cache", level="WARNING") as logs:
+                self.assertEqual(asyncio.run(run()), {"value": 1})
+            self.assertIn("Refreshing cache key 'en' failed; using stale value", logs.output[0])
+
+    def test_async_ttl_cache_raises_when_nothing_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = AsyncTTLCache(cache_file=Path(tmp) / "cache.json")
+
+            async def failing(_key):
+                raise httpx.ReadTimeout("timed out")
+
+            with self.assertRaises(CacheFetchError):
+                asyncio.run(cache.get("en", failing))
 
     def test_transform_classifications_to_topics_empty_and_unknown_scheme(self):
         # Patch sync accessor used inside transformer
@@ -251,18 +313,102 @@ class TestHelperFunctions(unittest.TestCase):
         funding = aggregate_funding(doc)
         self.assertEqual(len(funding), 1)
 
+    def _patch_access_mapping_state(self, mapping_path: Path):
+        module = "cessda_skgif_api.transformers.study_transformer"
+        patchers = [
+            patch(f"{module}.data_access_mapping_file_path", str(mapping_path)),
+            patch(f"{module}._data_access_mappings", None),
+            patch(f"{module}._data_access_mapping_retry_at", 0.0),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     @patch("cessda_skgif_api.transformers.study_transformer.requests.get")
     def test_extract_access_rights_mocked_mapping(self, mock_get):
         fake_mapping = {"FSD": {"dataRestrctnXPath": [{"content": "Open", "accessCategory": "open"}]}}
-        mock_get.return_value.content = json.dumps(fake_mapping).encode("utf-8")
+        mock_get.return_value.json.return_value = fake_mapping
         mock_get.return_value.raise_for_status = lambda: None
-        with patch("builtins.open", mock_open(read_data=json.dumps(fake_mapping))):
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping_path = Path(tmp) / "data_access_mappings.json"
+            self._patch_access_mapping_state(mapping_path)
             doc = {
                 "distributors": [{"abbreviation": "FSD", "language": "en"}],
                 "data_access": [{"data_access": "Open", "language": "en"}],
             }
-            access = extract_access_rights(doc)
-            self.assertEqual(access["status"], "open")
+
+            self.assertEqual(extract_access_rights(doc)["status"], "open")
+            self.assertEqual(extract_access_rights(doc)["status"], "open")
+
+            mock_get.assert_called_once()
+            self.assertEqual(json.loads(mapping_path.read_text(encoding="utf-8")), fake_mapping)
+
+    @patch("cessda_skgif_api.transformers.study_transformer.requests.get")
+    def test_extract_access_rights_failed_download_is_not_persisted(self, mock_get):
+        mock_get.return_value.raise_for_status.side_effect = requests.HTTPError("503 Service Unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping_path = Path(tmp) / "data_access_mappings.json"
+            self._patch_access_mapping_state(mapping_path)
+            doc = {"data_access": [{"data_access": "Open", "language": "en"}]}
+
+            with self.assertLogs("cessda_skgif_api.transformers.study_transformer", level="ERROR") as logs:
+                self.assertEqual(extract_access_rights(doc), {"description": "Open"})
+                self.assertEqual(extract_access_rights(doc), {"description": "Open"})
+            self.assertIn("Failed to download data access mappings", logs.output[0])
+
+            # Retried only after the back-off delay, and nothing invalid is written
+            mock_get.assert_called_once()
+            self.assertFalse(mapping_path.exists())
+
+    @patch("cessda_skgif_api.transformers.study_transformer.requests.get")
+    def test_extract_access_rights_replaces_invalid_mapping_file(self, mock_get):
+        fake_mapping = {"FSD": {"dataRestrctnXPath": [{"content": "Open", "accessCategory": "open"}]}}
+        mock_get.return_value.json.return_value = fake_mapping
+        mock_get.return_value.raise_for_status = lambda: None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping_path = Path(tmp) / "data_access_mappings.json"
+            mapping_path.write_text("<html>503 Service Unavailable</html>", encoding="utf-8")
+            self._patch_access_mapping_state(mapping_path)
+            doc = {
+                "distributors": [{"abbreviation": "FSD", "language": "en"}],
+                "data_access": [{"data_access": "Open", "language": "en"}],
+            }
+
+            with self.assertLogs("cessda_skgif_api.transformers.study_transformer", level="WARNING") as logs:
+                self.assertEqual(extract_access_rights(doc)["status"], "open")
+            self.assertIn("Ignoring unreadable data access mapping file", logs.output[0])
+            self.assertEqual(json.loads(mapping_path.read_text(encoding="utf-8")), fake_mapping)
+
+    @patch("cessda_skgif_api.transformers.study_transformer.requests.get")
+    def test_concurrent_access_mapping_downloads_use_separate_temporary_files(self, mock_get):
+        mappings = {"FSD": {"dataRestrctnXPath": []}}
+        mock_get.return_value.json.return_value = mappings
+        barrier = threading.Barrier(2)
+        original_replace = os.replace
+        temp_paths = []
+
+        def replace_after_both_writes(source, destination):
+            temp_paths.append(source)
+            barrier.wait(timeout=10)
+            original_replace(source, destination)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping_path = Path(tmp) / "data_access_mappings.json"
+            self._patch_access_mapping_state(mapping_path)
+            with (
+                patch("cessda_skgif_api.utils.atomic_file.os.replace", side_effect=replace_after_both_writes),
+                self.assertNoLogs("cessda_skgif_api.transformers.study_transformer", level="ERROR"),
+                ThreadPoolExecutor(max_workers=2) as executor,
+            ):
+                futures = [executor.submit(_download_data_access_mappings) for _ in range(2)]
+                self.assertEqual([future.result(timeout=15) for future in futures], [mappings, mappings])
+
+            self.assertEqual(len(set(temp_paths)), 2)
+            self.assertEqual(json.loads(mapping_path.read_text(encoding="utf-8")), mappings)
+            self.assertEqual(list(mapping_path.parent.glob(f".{mapping_path.name}.*.tmp")), [])
 
     def test_transform_study_to_skgif_product_minimal(self):
         doc = {"_aggregator_identifier": "X"}

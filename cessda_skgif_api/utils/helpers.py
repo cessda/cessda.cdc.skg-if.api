@@ -59,7 +59,7 @@ def normalize_ror_lookup_name(value: str) -> str:
 
 def split_search_name(value: str) -> set[str]:
     normalized = normalize_text(value)
-    return {part for part in re.split(r"[^0-9a-zA-Z]+", normalized) if part}
+    return {part for part in re.split(r"[\W_]+", normalized) if part}
 
 
 def first_non_empty(*values: str | None) -> str | None:

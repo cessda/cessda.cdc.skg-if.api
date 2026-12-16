@@ -1,6 +1,24 @@
 CESSDA SKG-IF API Changelog
 ===========================
 
+## 0.4.0 - 2026-12-17
+
+### Added
+
+- EU Horizon Europe funding acknowledgement to the landing and accessibility page footers
+
+### Fixed
+
+- Return identifier schemes in lowercase, including nested identifiers, for SKG-IF vocabulary compatibility
+- Prevent distinct grants, topics and agents in the same response from sharing an on-the-fly (`otf___`) local identifier
+- Prevent duplicate related publication products when citations with and without an identifier resolve to the same local identifier
+- Match non-ASCII names in name filters, and stop names without Latin letters from matching every product or agent
+- Validate the downloaded data access mappings and load them once at startup
+- Vocabulary fetch timeouts now fall back to cached data, or empty data when no cache is available
+- Prevent concurrent workers from corrupting vocabulary cache and access mapping files
+- Percent-encode reserved characters in MongoDB credentials
+- Schedule index rebuilds correctly across daylight saving time changes
+
 ## 0.3.0 - 2026-11-04
 
 ### Added

@@ -149,18 +149,18 @@ def generate_related_publication_unique_key(related_publication_group: list[dict
     return digest
 
 
-def generate_otf_local_identifier(prefix: str, index: int) -> str:
+def generate_otf_local_identifier(entity_type: str, *identity_parts: str) -> str:
     """
-    Generate an otf (on-the-fly) identifier string based on the current time, a prefix, and an index.
+    Generate an SKG-IF on-the-fly identifier: ``otf___<session>___<entity_type>-<digest>``.
 
-    Args:
-        prefix (str): A string prefix to include in the identifier.
-        index (int): An integer index to append to the identifier.
-
-    Returns:
-        str: A formatted string representing the local identifier.
+    The session part is the current time in milliseconds, as recommended by the
+    SKG-IF spec. The digest is derived from the entity's identity so that distinct
+    entities never share a local identifier, even when generated in the same millisecond.
     """
-    return f"otf___{int(time.time() * 1000)}___{prefix}-{index}"
+    material = "|".join([entity_type, *(normalize_text(part) for part in identity_parts)])
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+    return f"otf___{int(time.time() * 1000)}___{entity_type}-{digest}"
 
 
 def generate_study_local_identifier(study_id: str) -> str:

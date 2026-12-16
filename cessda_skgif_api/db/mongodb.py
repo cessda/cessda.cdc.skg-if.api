@@ -24,8 +24,8 @@ _config = load_config()
 
 
 def build_uri() -> str:
-    username = quote(_config.mongodb_username or "")
-    password = quote(_config.mongodb_password or "")
+    username = quote(_config.mongodb_username or "", safe="")
+    password = quote(_config.mongodb_password or "", safe="")
     server = _config.mongodb_server
     database = _config.mongodb_database
 
