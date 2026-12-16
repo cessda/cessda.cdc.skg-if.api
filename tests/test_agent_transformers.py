@@ -39,7 +39,7 @@ class TestPersonTransformer(unittest.TestCase):
             entity_type="person",
             local_identifier="person:1",
             name="Alice Smith",
-            identifier_schemes=["orcid"],
+            identifier_schemes=["ORCID"],
             identifiers=["0000-0001-2345-6789"],
             affiliations=[DummyAffiliation(local_identifier="org:1", name="University A")],
         )
@@ -107,7 +107,7 @@ class TestOrganisationTransformer(unittest.TestCase):
             name="University A",
             short_name="UA",
             website="https://example.org",
-            identifier_schemes=["ror"],
+            identifier_schemes=["RoR"],
             identifiers=["01abc1234"],
             other_names=["Old University A"],
         )

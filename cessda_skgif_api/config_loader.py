@@ -50,7 +50,11 @@ def load_config(config_file="cessda_skgif_api.ini"):
     )
 
     # API Prefix
-    parser.add("--api_prefix", env_var="API_PREFIX", help="Prefix of the SKG-IF API", default="api")
+    parser.add(
+        "--api_prefix",
+        env_var="API_PREFIX",
+        help="Path prefix of the SKG-IF API, without leading or trailing /",
+    )
 
     # Product Base URL
     parser.add(

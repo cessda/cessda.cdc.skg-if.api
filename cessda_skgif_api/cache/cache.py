@@ -12,13 +12,23 @@
 # limitations under the License.
 
 import asyncio
+import fcntl
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Generic, TypeVar
 
+from cessda_skgif_api.utils.atomic_file import write_json_atomic
+
 T = TypeVar("T")
+
+_logger = logging.getLogger(__name__)
+
+
+class CacheFetchError(Exception):
+    """Raised when a key is not cached and cannot currently be fetched."""
 
 
 class AsyncTTLCache(Generic[T]):
@@ -43,9 +53,11 @@ class AsyncTTLCache(Generic[T]):
         cache_file: Path,
         ttl_seconds: int = 24 * 3600,
         group_fn: Callable[[str], str] | None = None,
+        retry_seconds: int = 300,
     ):
         self.cache_file = cache_file
         self.ttl = ttl_seconds
+        self.retry_seconds = retry_seconds
 
         # Decide which group a key belongs to:
         # - If None: default to the key itself (per-key freshness)
@@ -54,6 +66,7 @@ class AsyncTTLCache(Generic[T]):
         # In-memory state
         self._entries: dict[str, T] = {}
         self._groups_ts: dict[str, float] = {}
+        self._retry_after: dict[str, float] = {}
         self._lock = asyncio.Lock()
 
     # ---------- Persistence ----------
@@ -72,17 +85,37 @@ class AsyncTTLCache(Generic[T]):
         except (OSError, json.JSONDecodeError) as exc:
             print(f"[Cache] Error loading disk cache: {exc}")
 
-    def save_to_disk(self) -> None:
+    def save_to_disk(self, key: str) -> None:
         try:
-            payload = {
-                "entries": self._entries,
-                "groups_ts": self._groups_ts,
-            }
+            lock_path = self.cache_file.with_name(f"{self.cache_file.name}.lock")
+            with lock_path.open("a") as lock_file:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                try:
+                    try:
+                        with self.cache_file.open(encoding="utf-8") as file:
+                            payload = json.load(file)
+                    except FileNotFoundError:
+                        payload = {}
+                    except json.JSONDecodeError:
+                        _logger.warning("Ignoring unreadable cache file %s", self.cache_file, exc_info=True)
+                        payload = {}
 
-            self.cache_file.write_text(json.dumps(payload))
+                    if not isinstance(payload, dict):
+                        raise TypeError("Cache file must contain a JSON object")
+                    entries = payload.setdefault("entries", {})
+                    groups_ts = payload.setdefault("groups_ts", {})
+                    if not isinstance(entries, dict) or not isinstance(groups_ts, dict):
+                        raise TypeError("Cache entries and group timestamps must be JSON objects")
+
+                    group = self.group_fn(key)
+                    entries[key] = self._entries[key]
+                    groups_ts[group] = max(float(groups_ts.get(group, 0.0)), self._groups_ts[group])
+                    write_json_atomic(self.cache_file, payload)
+                finally:
+                    fcntl.flock(lock_file, fcntl.LOCK_UN)
 
         except (OSError, TypeError, ValueError) as exc:
-            print(f"[Cache] Error saving disk cache: {exc}")
+            _logger.warning("Error saving disk cache %s: %s", self.cache_file, exc, exc_info=True)
 
     # ---------- Main async accessor ----------
 
@@ -98,6 +131,9 @@ class AsyncTTLCache(Generic[T]):
         - If key is missing -> fetch and append (always).
         - If group's TTL expired -> re-fetch the requested key, overwrite,
           update group's timestamp.
+        - If the fetch fails -> return the stale value when one exists,
+          otherwise raise CacheFetchError. The key is not re-fetched until
+          `retry_seconds` have passed.
         """
         async with self._lock:
             now = time.time()
@@ -112,14 +148,33 @@ class AsyncTTLCache(Generic[T]):
                 # Fresh enough for this group: return current value
                 return self._entries[key]
 
+            if now < self._retry_after.get(key, 0.0):
+                if has_key:
+                    return self._entries[key]
+                raise CacheFetchError(f"Fetching '{key}' failed recently; retry later")
+
             # Missing OR group expired: fetch and store this key
-            value = await fetcher(key)
+            try:
+                value = await fetcher(key)
+            except Exception as exc:
+                self._retry_after[key] = now + self.retry_seconds
+
+                if has_key:
+                    if isinstance(exc, TimeoutError):
+                        _logger.warning("Refreshing cache key '%s' timed out; using stale value", key)
+                    else:
+                        _logger.warning("Refreshing cache key '%s' failed; using stale value", key, exc_info=True)
+                    return self._entries[key]
+
+                raise CacheFetchError(f"Fetching '{key}' failed") from exc
+
+            self._retry_after.pop(key, None)
             self._entries[key] = value
 
             # Bump the group's timestamp to "now"
             self._groups_ts[group] = now
 
-            self.save_to_disk()
+            self.save_to_disk(key)
 
             return value
 
@@ -132,12 +187,16 @@ class AsyncTTLCache(Generic[T]):
         Warm the cache:
 
         - Load existing entries from disk.
-        - Ensure the provided keys exist (fetch as needed).
+        - Ensure the provided keys exist (fetch as needed). Keys that cannot
+          be fetched are skipped so startup is not blocked by the upstream.
         """
         self.load_from_disk()
 
         for key in keys:
-            await self.get(key, fetcher)
+            try:
+                await self.get(key, fetcher)
+            except CacheFetchError:
+                _logger.exception("Preloading cache key '%s' failed", key)
 
     # ---------- Sync, in-memory read ----------
 

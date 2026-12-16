@@ -227,9 +227,13 @@ class TestRelatedPublicationUniqueKey(unittest.TestCase):
 class TestLocalIdentifierGeneration(unittest.TestCase):
     def test_generate_otf_local_identifier(self):
         with patch("cessda_skgif_api.utils.identifier_utils.time.time", return_value=1234.567):
-            identifier = generate_otf_local_identifier("topic", 2)
+            identifier = generate_otf_local_identifier("grant", "Funder A", "G-1")
+            same_entity = generate_otf_local_identifier("grant", " funder a ", "G-1")
+            other_entity = generate_otf_local_identifier("grant", "Funder B", "G-1")
 
-        self.assertEqual(identifier, "otf___1234567___topic-2")
+        self.assertRegex(identifier, r"^otf___1234567___grant-[0-9a-f]{16}$")
+        self.assertEqual(identifier, same_entity)
+        self.assertNotEqual(identifier, other_entity)
 
     def test_generate_study_local_identifier(self):
         self.assertEqual(generate_study_local_identifier(STUDY_HASH), CANONICAL_STUDY_ID)

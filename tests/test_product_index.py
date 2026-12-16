@@ -176,6 +176,40 @@ class TestBuildProductIndex(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(relpub_refs[0].cited_studies, ["STUDY-1", "STUDY-2"])
 
+    async def test_build_product_index_merges_publications_sharing_local_identifier(self):
+        # Same paper: one study records the DOI, another only the DOI URL
+        collection = FakeProductCollection(
+            [
+                {
+                    "_aggregator_identifier": "STUDY-1",
+                    "study_titles": [],
+                    "related_publications": [
+                        {
+                            "identifier_agency": "doi",
+                            "identifier": "10.1234/shared",
+                            "uri": "https://doi.org/10.1234/shared",
+                            "related_publication": "Shared Publication",
+                        }
+                    ],
+                },
+                {
+                    "_aggregator_identifier": "STUDY-2",
+                    "study_titles": [],
+                    "related_publications": [
+                        {"uri": "https://doi.org/10.1234/shared", "related_publication": "Shared Publication"}
+                    ],
+                },
+            ]
+        )
+
+        index = await build_product_index(collection)
+
+        relpub_refs = [ref for ref in index.refs if ref.product_type == PRODUCT_TYPE_LITERATURE]
+
+        self.assertEqual([ref.product_id for ref in relpub_refs], ["https://doi.org/10.1234/shared"])
+        self.assertEqual(relpub_refs[0].cited_studies, ["STUDY-1", "STUDY-2"])
+        self.assertIs(index.ref_by_id["https://doi.org/10.1234/shared"], relpub_refs[0])
+
     async def test_build_product_index_deduplicates_repeated_citations(self):
         publication = {
             "identifier_agency": "doi",
@@ -299,6 +333,15 @@ class TestFiltering(unittest.TestCase):
 
     def test_contains_name_match_partial_name(self):
         self.assertTrue(_contains_name_match(["Alice Jane Smith"], "Alice Smith"))
+
+    def test_contains_name_match_non_ascii_names(self):
+        self.assertTrue(_contains_name_match(["Παπαδόπουλος Γιώργος"], "Παπαδόπουλος"))
+        self.assertTrue(_contains_name_match(["Anna Öberg"], "Öberg"))
+        self.assertFalse(_contains_name_match(["Alice Smith"], "Παπαδόπουλος"))
+        self.assertFalse(_contains_name_match(["Anna Öberg"], "Anna Berg"))
+
+    def test_contains_name_match_without_name_tokens_matches_nothing(self):
+        self.assertFalse(_contains_name_match(["Alice Smith"], "---"))
 
     def test_parse_product_filter_raw(self):
         clauses = parse_product_filter_raw("product_type:literature")

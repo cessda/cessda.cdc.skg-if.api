@@ -17,7 +17,7 @@ import asyncio
 import logging
 import random
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
@@ -44,6 +44,7 @@ from cessda_skgif_api.routes.topics import (
 from cessda_skgif_api.routes.topics import (
     router as topics_router,
 )
+from cessda_skgif_api.transformers.study_transformer import load_data_access_mappings
 from cessda_skgif_api.utils.errors import (
     InvalidRequestException,
     NotFoundException,
@@ -55,10 +56,8 @@ config = load_config()
 api_base_url = config.api_base_url
 index_rebuild_time = config.index_rebuild_time
 index_rebuild_timezone = config.index_rebuild_timezone
-if config.api_prefix:
-    API_PREFIX = f"/{config.api_prefix}"
-else:
-    API_PREFIX = ""
+api_prefix = (config.api_prefix or "").strip("/")
+API_PREFIX = f"/{api_prefix}" if api_prefix else ""
 
 setup_app_logging("cessda_skgif_api", loglevel=config.log_level)
 _logger = logging.getLogger(__name__)
@@ -75,7 +74,9 @@ def seconds_until_target_time(target_hhmm: str, tz_name: str) -> float:
     if target_today <= now:
         target_today += timedelta(days=1)
 
-    return (target_today - now).total_seconds()
+    # Subtract in UTC: aware datetimes sharing a tzinfo are subtracted as wall-clock
+    # times, which is off by an hour across a DST change.
+    return (target_today.astimezone(UTC) - now.astimezone(UTC)).total_seconds()
 
 
 async def rebuild_indexes_loop(application):
@@ -112,6 +113,8 @@ async def lifespan(application: FastAPI):
     initialize_elsst_data()
 
     await preload_vocabs(["en", "de", "fr", "fi", "sl"])
+
+    await asyncio.to_thread(load_data_access_mappings)
 
     # Startup: create one AsyncMongoClient and store it
     application.state.mongo_client = create_client()

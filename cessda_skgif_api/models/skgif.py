@@ -13,7 +13,7 @@
 
 """Models for SKG-IF entity types"""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic.config import ConfigDict
 
 
@@ -22,6 +22,11 @@ class Identifier(BaseModel):
 
     value: str
     scheme: str
+
+    @field_validator("scheme")
+    @classmethod
+    def normalize_identifier_scheme(cls, scheme: str) -> str:
+        return scheme.strip().lower()
 
 
 class PersonLite(BaseModel):
