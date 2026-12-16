@@ -101,11 +101,11 @@ class AsyncTTLCache(Generic[T]):
                         payload = {}
 
                     if not isinstance(payload, dict):
-                        raise ValueError("Cache file must contain a JSON object")
+                        raise TypeError("Cache file must contain a JSON object")
                     entries = payload.setdefault("entries", {})
                     groups_ts = payload.setdefault("groups_ts", {})
                     if not isinstance(entries, dict) or not isinstance(groups_ts, dict):
-                        raise ValueError("Cache entries and group timestamps must be JSON objects")
+                        raise TypeError("Cache entries and group timestamps must be JSON objects")
 
                     group = self.group_fn(key)
                     entries[key] = self._entries[key]
